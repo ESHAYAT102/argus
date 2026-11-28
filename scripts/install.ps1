@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 
-$RepoUrl = "https://github.com/ESHAYAT102/argus.git"
+$RepoUrl = "https://get.eshayat.com/argus.git"
 $BinaryName = "argus.exe"
 $InstallDir = Join-Path $HOME ".local\bin"
 $CloneDir = $null

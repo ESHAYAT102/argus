@@ -13,13 +13,13 @@ If Go or Git is missing, the installer asks before installing them with the plat
 macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ESHAYAT102/argus/main/scripts/install.sh | sh
+curl -fsSL https://get.eshayat.com/argus/scripts/install.sh | sh
 ```
 
 Windows PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/ESHAYAT102/argus/main/scripts/install.ps1 | iex
+irm https://get.eshayat.com/argus/scripts/install.ps1 | iex
 ```
 
 The binary is installed to `~/.local/bin/argus` on macOS and Linux, or `$HOME\.local\bin\argus.exe` on Windows.
@@ -29,13 +29,13 @@ The binary is installed to `~/.local/bin/argus` on macOS and Linux, or `$HOME\.l
 macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ESHAYAT102/argus/main/scripts/uninstall.sh | sh
+curl -fsSL https://get.eshayat.com/argus/scripts/uninstall.sh | sh
 ```
 
 Windows PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/ESHAYAT102/argus/main/scripts/uninstall.ps1 | iex
+irm https://get.eshayat.com/argus/scripts/uninstall.ps1 | iex
 ```
 
 ## Commands

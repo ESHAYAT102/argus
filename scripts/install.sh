@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-repo_url="https://github.com/ESHAYAT102/argus.git"
+repo_url="https://get.eshayat.com/argus.git"
 binary_name="argus"
 install_dir="${XDG_BIN_HOME:-${HOME}/.local/bin}"
 clone_dir=""
