@@ -21,7 +21,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const defaultAPIURL = "https://api.argus.eshayat.com"
+const defaultAPIURL = "https://argus.eshayat.com"
 
 type application struct {
 	client          api.Client
