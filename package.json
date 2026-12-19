@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "@vercel/functions": "^4.0.5"
+  }
+}

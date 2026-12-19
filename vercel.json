@@ -6,13 +6,6 @@
       "maxDuration": 60
     }
   },
-  "redirects": [
-    {
-      "source": "/",
-      "destination": "/health",
-      "permanent": false
-    }
-  ],
   "rewrites": [
     {
       "source": "/health",
