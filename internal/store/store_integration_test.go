@@ -62,13 +62,25 @@ func TestStoreLifecycle(t *testing.T) {
 	if err != nil || !exists {
 		t.Fatalf("exists=%v err=%v", exists, err)
 	}
-	if _, err := data.Push(ctx, userID, project.ID, "prod", map[string]string{"SECOND": "two"}); err != nil {
+	if _, err := data.Push(ctx, userID, project.ID, "prod", map[string]string{"SECOND": "two"}, api.MissingEnvironmentRevision); err != nil {
+		t.Fatal(err)
+	}
+	prod := map[string]string{"SECOND": "two"}
+	stale, err := data.PreviewPush(ctx, userID, project.ID, "prod", prod)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := data.Set(ctx, userID, project.ID, "prod", "THIRD", "three"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := data.Push(ctx, userID, project.ID, "prod", map[string]string{"SECOND": "two"}); err != nil {
+	if _, err := data.Push(ctx, userID, project.ID, "prod", prod, stale.Revision); !errors.Is(err, store.ErrStaleEnvironment) {
+		t.Fatalf("stale push error: %v", err)
+	}
+	preview, err := data.PreviewPush(ctx, userID, project.ID, "prod", prod)
+	if err != nil || len(preview.Removed) != 1 || preview.Removed[0] != "THIRD" {
+		t.Fatalf("unexpected new preview: %+v, %v", preview, err)
+	}
+	if _, err := data.Push(ctx, userID, project.ID, "prod", prod, preview.Revision); err != nil {
 		t.Fatal(err)
 	}
 	values, err := data.Get(ctx, userID, project.ID, "prod", false)
@@ -115,13 +127,18 @@ func TestStoreLifecycle(t *testing.T) {
 	if err := data.RespondInvitation(ctx, memberID, invitation.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := data.Push(ctx, memberID, project.ID, "prod", map[string]string{"SECOND": "blocked"}); !errors.Is(err, store.ErrForbidden) {
+	if _, err := data.Push(ctx, memberID, project.ID, "prod", map[string]string{"SECOND": "blocked"}, "ignored"); !errors.Is(err, store.ErrForbidden) {
 		t.Fatalf("viewer push error=%v", err)
 	}
 	if err := data.UpdateMemberRole(ctx, userID, project.ID, "invited-user", "member"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := data.Push(ctx, memberID, project.ID, "prod", map[string]string{"SECOND": "member-write"}); err != nil {
+	prod = map[string]string{"SECOND": "member-write"}
+	preview, err = data.PreviewPush(ctx, memberID, project.ID, "prod", prod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := data.Push(ctx, memberID, project.ID, "prod", prod, preview.Revision); err != nil {
 		t.Fatal(err)
 	}
 	members, err := data.Members(ctx, userID, project.ID)

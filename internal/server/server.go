@@ -50,6 +50,7 @@ func New(database *pgxpool.Pool, data *store.Store, github *githubauth.Client) h
 	mux.Handle("POST /v1/invitations/{invitation}/decline", server.auth(http.HandlerFunc(server.declineInvitation)))
 	mux.Handle("GET /v1/projects/{project}/environments/{environment}", server.auth(http.HandlerFunc(server.environmentExists)))
 	mux.Handle("PUT /v1/projects/{project}/environments/{environment}/push", server.auth(http.HandlerFunc(server.push)))
+	mux.Handle("POST /v1/projects/{project}/environments/{environment}/push/preview", server.auth(http.HandlerFunc(server.previewPush)))
 	mux.Handle("GET /v1/projects/{project}/environments/{environment}/variables", server.auth(http.HandlerFunc(server.getVariables)))
 	mux.Handle("PUT /v1/projects/{project}/environments/{environment}/variables/{variable}", server.auth(http.HandlerFunc(server.setVariable)))
 	mux.Handle("DELETE /v1/projects/{project}/environments/{environment}/variables/{variable}", server.auth(http.HandlerFunc(server.deleteVariable)))
@@ -165,25 +166,57 @@ func (server *Server) environmentExists(writer http.ResponseWriter, request *htt
 	writer.WriteHeader(http.StatusNoContent)
 }
 
-func (server *Server) push(writer http.ResponseWriter, request *http.Request) {
-	var input struct {
-		Variables map[string]string `json:"variables"`
-	}
+type pushInput struct {
+	Variables map[string]string `json:"variables"`
+	Revision  string            `json:"revision"`
+}
+
+func readPushInput(writer http.ResponseWriter, request *http.Request) (pushInput, bool) {
+	var input pushInput
 	if err := decode(request, &input); err != nil {
-		writeError(writer, http.StatusBadRequest, err.Error())
-		return
+		writeError(writer, http.StatusBadRequest, "invalid push request")
+		return input, false
 	}
 	if input.Variables == nil {
 		writeError(writer, http.StatusBadRequest, "variables are required")
-		return
+		return input, false
 	}
 	for name := range input.Variables {
 		if err := dotenv.ValidateName(name); err != nil {
 			writeError(writer, http.StatusBadRequest, err.Error())
-			return
+			return input, false
 		}
 	}
-	environment, err := server.store.Push(request.Context(), userID(request), request.PathValue("project"), request.PathValue("environment"), input.Variables)
+	return input, true
+}
+
+func (server *Server) previewPush(writer http.ResponseWriter, request *http.Request) {
+	input, ok := readPushInput(writer, request)
+	if !ok {
+		return
+	}
+	preview, err := server.store.PreviewPush(request.Context(), userID(request), request.PathValue("project"), request.PathValue("environment"), input.Variables)
+	if err != nil {
+		problem(writer, err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, preview)
+}
+
+func (server *Server) push(writer http.ResponseWriter, request *http.Request) {
+	input, ok := readPushInput(writer, request)
+	if !ok {
+		return
+	}
+	if input.Revision == "" {
+		writeError(writer, http.StatusBadRequest, "a push revision is required; update Argus and retry")
+		return
+	}
+	environment, err := server.store.Push(request.Context(), userID(request), request.PathValue("project"), request.PathValue("environment"), input.Variables, input.Revision)
+	if errors.Is(err, store.ErrStaleEnvironment) {
+		writeError(writer, http.StatusConflict, "environment changed since the push preview; rerun argus push to review the new changes")
+		return
+	}
 	if err != nil {
 		problem(writer, err)
 		return

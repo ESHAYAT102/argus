@@ -138,10 +138,17 @@ func (client *HTTPClient) InitProject(ctx context.Context, request InitProjectRe
 	return response.Project, response.Environment, err
 }
 
-func (client *HTTPClient) Push(ctx context.Context, projectID, environment string, variables map[string]string) (Environment, error) {
+func (client *HTTPClient) PreviewPush(ctx context.Context, projectID, environment string, variables map[string]string) (PushPreview, error) {
+	var result PushPreview
+	path := fmt.Sprintf("/v1/projects/%s/environments/%s/push/preview", url.PathEscape(projectID), url.PathEscape(environment))
+	err := client.request(ctx, http.MethodPost, path, map[string]any{"variables": variables}, &result, true)
+	return result, err
+}
+
+func (client *HTTPClient) Push(ctx context.Context, projectID, environment string, variables map[string]string, revision string) (Environment, error) {
 	var result Environment
 	path := fmt.Sprintf("/v1/projects/%s/environments/%s/push", url.PathEscape(projectID), url.PathEscape(environment))
-	err := client.request(ctx, http.MethodPut, path, map[string]any{"variables": variables}, &result, true)
+	err := client.request(ctx, http.MethodPut, path, map[string]any{"variables": variables, "revision": revision}, &result, true)
 	return result, err
 }
 

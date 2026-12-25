@@ -77,6 +77,8 @@ argus destroy <project>            Destroy a project by name
 
 `argus init <environment>` creates the project when the current repository is new. In an initialized project, it creates and activates a missing environment without overwriting an existing one; use `argus push <environment>` to update an existing environment.
 
+`argus push` previews additions, changes, and removals by variable name. Removals require confirmation. If the environment changes after the preview, the push is rejected; rerun it to review the new changes.
+
 `argus rename <environment> <new-name>` renames an environment in the current project. `argus project rename <project> <new-name>` renames a project. Successful renames update every matching entry in the user-wide registry and are recorded in activity history.
 
 ## Sharing projects
