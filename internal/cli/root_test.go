@@ -68,6 +68,8 @@ type initClient struct {
 	pushProject       string
 	pushEnvironment   string
 	pushVariables     map[string]string
+	pushRevision      string
+	preview           api.PushPreview
 }
 
 func (client *initClient) List(context.Context) ([]api.Project, error) {
@@ -78,10 +80,15 @@ func (client *initClient) EnvironmentExists(context.Context, string, string) (bo
 	return client.environmentExists, nil
 }
 
-func (client *initClient) Push(_ context.Context, projectID, environment string, variables map[string]string) (api.Environment, error) {
+func (client *initClient) PreviewPush(context.Context, string, string, map[string]string) (api.PushPreview, error) {
+	return client.preview, nil
+}
+
+func (client *initClient) Push(_ context.Context, projectID, environment string, variables map[string]string, revision string) (api.Environment, error) {
 	client.pushProject = projectID
 	client.pushEnvironment = environment
 	client.pushVariables = variables
+	client.pushRevision = revision
 	return api.Environment{ProjectID: projectID, Name: environment}, nil
 }
 
@@ -441,6 +448,59 @@ func TestPushCommandReplacesSync(t *testing.T) {
 	}
 	if !foundPush {
 		t.Fatal("push command is not registered")
+	}
+}
+
+func TestPushPreviewsNamesAndRequiresRemovalConfirmation(t *testing.T) {
+	t.Setenv("ARGUS_DATA_HOME", t.TempDir())
+	directory := t.TempDir()
+	if err := os.WriteFile(filepath.Join(directory, ".env"), []byte("ADDED=local-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(directory, config.Project{ProjectID: "project-id", ProjectName: "test", Environment: "prod"}); err != nil {
+		t.Fatal(err)
+	}
+	client := &initClient{preview: api.PushPreview{
+		Revision: "env:2", Added: []string{"ADDED"}, Changed: []string{"CHANGED"}, Removed: []string{"REMOVED"},
+	}}
+	var output bytes.Buffer
+	var prompts int
+	accept := false
+	app := &application{
+		client: client,
+		out:    &output,
+		cwd:    func() (string, error) { return directory, nil },
+		confirmPrompt: func(message string) (bool, error) {
+			prompts++
+			if !strings.Contains(message, "Remove 1 remote variables") {
+				t.Fatalf("unexpected confirmation: %q", message)
+			}
+			return accept, nil
+		},
+	}
+	run := func() {
+		t.Helper()
+		command := app.pushCommand()
+		if err := command.RunE(command, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	if client.pushRevision != "" || prompts != 1 {
+		t.Fatal("declining the confirmation did not cancel the push")
+	}
+	for _, name := range []string{"ADDED", "CHANGED", "REMOVED"} {
+		if !strings.Contains(output.String(), name) {
+			t.Fatalf("preview did not include %s", name)
+		}
+	}
+	if strings.Contains(output.String(), "local-secret") {
+		t.Fatal("preview printed a variable value")
+	}
+	accept = true
+	run()
+	if client.pushRevision != client.preview.Revision || prompts != 2 {
+		t.Fatal("confirmed push did not pass the exact preview revision")
 	}
 }
 

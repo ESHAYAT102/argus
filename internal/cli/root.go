@@ -310,7 +310,7 @@ func (app *application) initCommand() *cobra.Command {
 			if exists {
 				return fmt.Errorf("environment %q already exists; use `argus push %s` to update it", environment, environment)
 			}
-			if _, err := app.client.Push(command.Context(), metadata.ProjectID, environment, values); err != nil {
+			if _, err := app.client.Push(command.Context(), metadata.ProjectID, environment, values, api.MissingEnvironmentRevision); err != nil {
 				return err
 			}
 			metadata.Environment = environment
@@ -352,12 +352,30 @@ func (app *application) pushCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		exists, err := app.client.EnvironmentExists(command.Context(), metadata.ProjectID, environment)
+		preview, err := app.client.PreviewPush(command.Context(), metadata.ProjectID, environment, values)
 		if err != nil {
 			return err
 		}
-		if !exists {
-			confirmed, err := app.confirm(fmt.Sprintf("The environment %q doesn't exist. Would you like to create it?", environment))
+		if preview.Revision == "" {
+			return errors.New("server did not return a push revision")
+		}
+		for _, name := range preview.Added {
+			fmt.Fprintf(app.out, "%s %s (add)\n", ui.Success.Render("+"), name)
+		}
+		for _, name := range preview.Changed {
+			fmt.Fprintf(app.out, "%s %s (change)\n", ui.Title.Render("~"), name)
+		}
+		for _, name := range preview.Removed {
+			fmt.Fprintf(app.out, "%s %s (remove)\n", ui.Error.Render("-"), name)
+		}
+		confirmation := ""
+		if preview.Revision == api.MissingEnvironmentRevision {
+			confirmation = fmt.Sprintf("The environment %q doesn't exist. Would you like to create it?", environment)
+		} else if len(preview.Removed) > 0 {
+			confirmation = fmt.Sprintf("Remove %d remote variables from %q and push this .env?", len(preview.Removed), environment)
+		}
+		if confirmation != "" {
+			confirmed, err := app.confirm(confirmation)
 			if err != nil {
 				return err
 			}
@@ -366,7 +384,7 @@ func (app *application) pushCommand() *cobra.Command {
 				return nil
 			}
 		}
-		if _, err := app.client.Push(command.Context(), metadata.ProjectID, environment, values); err != nil {
+		if _, err := app.client.Push(command.Context(), metadata.ProjectID, environment, values, preview.Revision); err != nil {
 			return err
 		}
 		metadata.Environment = environment

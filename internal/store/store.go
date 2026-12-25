@@ -120,7 +120,9 @@ func (store *Store) EnvironmentExists(ctx context.Context, userID, projectID, na
 	return exists, err
 }
 
-func (store *Store) Push(ctx context.Context, userID, projectID, environment string, values map[string]string) (api.Environment, error) {
+var ErrStaleEnvironment = errors.New("environment changed since the push preview")
+
+func (store *Store) Push(ctx context.Context, userID, projectID, environment string, values map[string]string, expectedRevision string) (api.Environment, error) {
 	tx, err := store.db.Begin(ctx)
 	if err != nil {
 		return api.Environment{}, err
@@ -129,16 +131,28 @@ func (store *Store) Push(ctx context.Context, userID, projectID, environment str
 	if err = authorizeWrite(ctx, tx, userID, projectID); err != nil {
 		return api.Environment{}, err
 	}
-	var existed bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM environments WHERE project_id=$1 AND name=$2)`, projectID, environment).Scan(&existed); err != nil {
-		return api.Environment{}, err
-	}
 	var environmentID string
-	err = tx.QueryRow(ctx, `INSERT INTO environments(project_id,name) VALUES($1,$2) ON CONFLICT(project_id,name) DO UPDATE SET updated_at=now() RETURNING id`, projectID, environment).Scan(&environmentID)
+	var revision string
+	err = tx.QueryRow(ctx, `SELECT id, id::text || ':' || revision::text FROM environments WHERE project_id=$1 AND name=$2 FOR UPDATE`, projectID, environment).Scan(&environmentID, &revision)
+	creating := errors.Is(err, pgx.ErrNoRows)
+	if creating {
+		err = nil
+		revision = api.MissingEnvironmentRevision
+	}
 	if err != nil {
 		return api.Environment{}, err
 	}
-	if !existed {
+	if revision != expectedRevision {
+		return api.Environment{}, ErrStaleEnvironment
+	}
+	if creating {
+		err = tx.QueryRow(ctx, `INSERT INTO environments(project_id,name) VALUES($1,$2) ON CONFLICT(project_id,name) DO NOTHING RETURNING id`, projectID, environment).Scan(&environmentID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.Environment{}, ErrStaleEnvironment
+		}
+		if err != nil {
+			return api.Environment{}, err
+		}
 		if _, err = tx.Exec(ctx, `INSERT INTO activity_events(project_id,environment_id,actor_id,action) VALUES($1,$2,$3,'environment.created')`, projectID, environmentID, userID); err != nil {
 			return api.Environment{}, err
 		}
@@ -185,6 +199,9 @@ func (store *Store) Push(ctx context.Context, userID, projectID, environment str
 			return api.Environment{}, err
 		}
 	}
+	if _, err = tx.Exec(ctx, `UPDATE environments SET revision=revision+1, updated_at=now() WHERE id=$1`, environmentID); err != nil {
+		return api.Environment{}, err
+	}
 	metadata, _ := json.Marshal(map[string]any{"variables": len(values)})
 	if _, err = tx.Exec(ctx, `INSERT INTO activity_events(project_id,environment_id,actor_id,action,metadata) VALUES($1,$2,$3,'environment.pushed',$4)`, projectID, environmentID, userID, metadata); err != nil {
 		return api.Environment{}, err
@@ -196,40 +213,73 @@ func (store *Store) Push(ctx context.Context, userID, projectID, environment str
 }
 
 func (store *Store) Get(ctx context.Context, userID, projectID, environment string, recordActivity bool) (map[string]string, error) {
-	rows, err := store.db.Query(ctx, `SELECT e.id,v.name,v.encrypted_value,v.nonce FROM environments e JOIN project_members m ON m.project_id=e.project_id LEFT JOIN variables v ON v.environment_id=e.id WHERE e.project_id=$1 AND e.name=$2 AND m.user_id=$3`, projectID, environment, userID)
+	values, _, err := store.readVariables(ctx, userID, projectID, environment)
+	if err == nil && recordActivity {
+		_, err = store.db.Exec(ctx, `INSERT INTO activity_events(project_id,environment_id,actor_id,action) SELECT $1,id,$3,'environment.pulled' FROM environments WHERE project_id=$1 AND name=$2`, projectID, environment, userID)
+	}
+	return values, err
+}
+
+func (store *Store) readVariables(ctx context.Context, userID, projectID, environment string) (map[string]string, string, error) {
+	rows, err := store.db.Query(ctx, `SELECT e.id,e.id::text || ':' || e.revision::text,v.name,v.encrypted_value,v.nonce FROM environments e JOIN project_members m ON m.project_id=e.project_id LEFT JOIN variables v ON v.environment_id=e.id WHERE e.project_id=$1 AND e.name=$2 AND m.user_id=$3`, projectID, environment, userID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer rows.Close()
 	values := map[string]string{}
-	found := false
+	var revision string
 	for rows.Next() {
-		found = true
 		var environmentID string
 		var name *string
 		var encrypted, nonce []byte
-		if err := rows.Scan(&environmentID, &name, &encrypted, &nonce); err != nil {
-			return nil, err
+		if err := rows.Scan(&environmentID, &revision, &name, &encrypted, &nonce); err != nil {
+			return nil, "", err
 		}
 		if name == nil {
 			continue
 		}
 		plain, err := store.cipher.Decrypt(encrypted, nonce, []byte(environmentID+":"+*name))
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		values[*name] = string(plain)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if !found {
-		return nil, ErrNotFound
+	if revision == "" {
+		return nil, "", ErrNotFound
 	}
-	if recordActivity {
-		_, err = store.db.Exec(ctx, `INSERT INTO activity_events(project_id,environment_id,actor_id,action) SELECT $1,id,$3,'environment.pulled' FROM environments WHERE project_id=$1 AND name=$2`, projectID, environment, userID)
+	return values, revision, nil
+}
+
+func (store *Store) PreviewPush(ctx context.Context, userID, projectID, environment string, values map[string]string) (api.PushPreview, error) {
+	remote, revision, err := store.readVariables(ctx, userID, projectID, environment)
+	if errors.Is(err, ErrNotFound) {
+		if _, err := memberRole(ctx, store.db, userID, projectID); err != nil {
+			return api.PushPreview{}, err
+		}
+		revision = api.MissingEnvironmentRevision
+	} else if err != nil {
+		return api.PushPreview{}, err
 	}
-	return values, err
+	preview := api.PushPreview{Revision: revision}
+	for name, value := range values {
+		if old, exists := remote[name]; !exists {
+			preview.Added = append(preview.Added, name)
+		} else if old != value {
+			preview.Changed = append(preview.Changed, name)
+		}
+	}
+	for name := range remote {
+		if _, exists := values[name]; !exists {
+			preview.Removed = append(preview.Removed, name)
+		}
+	}
+	sort.Strings(preview.Added)
+	sort.Strings(preview.Changed)
+	sort.Strings(preview.Removed)
+	return preview, nil
 }
 
 func (store *Store) Set(ctx context.Context, userID, projectID, environment, name, value string) error {
@@ -242,7 +292,7 @@ func (store *Store) Set(ctx context.Context, userID, projectID, environment, nam
 		return err
 	}
 	var environmentID string
-	err = tx.QueryRow(ctx, `SELECT id FROM environments WHERE project_id=$1 AND name=$2`, projectID, environment).Scan(&environmentID)
+	err = tx.QueryRow(ctx, `UPDATE environments SET revision=revision+1 WHERE project_id=$1 AND name=$2 RETURNING id`, projectID, environment).Scan(&environmentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -274,7 +324,7 @@ func (store *Store) DeleteVariable(ctx context.Context, userID, projectID, envir
 		return err
 	}
 	var environmentID string
-	err = tx.QueryRow(ctx, `SELECT id FROM environments WHERE project_id=$1 AND name=$2`, projectID, environment).Scan(&environmentID)
+	err = tx.QueryRow(ctx, `UPDATE environments SET revision=revision+1 WHERE project_id=$1 AND name=$2 RETURNING id`, projectID, environment).Scan(&environmentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -385,7 +435,7 @@ func (store *Store) RenameEnvironment(ctx context.Context, userID, projectID, en
 		return err
 	}
 	var environmentID string
-	err = tx.QueryRow(ctx, `UPDATE environments SET name=$1,updated_at=now() WHERE project_id=$2 AND name=$3 RETURNING id`, newName, projectID, environment).Scan(&environmentID)
+	err = tx.QueryRow(ctx, `UPDATE environments SET name=$1,updated_at=now(),revision=revision+1 WHERE project_id=$2 AND name=$3 RETURNING id`, newName, projectID, environment).Scan(&environmentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -650,9 +700,11 @@ func (store *Store) RespondInvitation(ctx context.Context, userID, invitationID 
 	return tx.Commit(ctx)
 }
 
-func memberRole(ctx context.Context, tx pgx.Tx, userID, projectID string) (string, error) {
+func memberRole(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, userID, projectID string) (string, error) {
 	var role string
-	err := tx.QueryRow(ctx, `SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2`, projectID, userID).Scan(&role)
+	err := db.QueryRow(ctx, `SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2`, projectID, userID).Scan(&role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}

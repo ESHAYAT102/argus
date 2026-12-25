@@ -53,12 +53,22 @@ type InitProjectRequest struct {
 	Variables   map[string]string `json:"variables"`
 }
 
+const MissingEnvironmentRevision = "missing"
+
+type PushPreview struct {
+	Revision string   `json:"revision"`
+	Added    []string `json:"added"`
+	Changed  []string `json:"changed"`
+	Removed  []string `json:"removed"`
+}
+
 type Client interface {
 	Authenticate(ctx context.Context) error
 	WhoAmI(ctx context.Context) (User, error)
 	Logout(ctx context.Context) error
 	InitProject(ctx context.Context, request InitProjectRequest) (Project, Environment, error)
-	Push(ctx context.Context, projectID, environment string, variables map[string]string) (Environment, error)
+	PreviewPush(ctx context.Context, projectID, environment string, variables map[string]string) (PushPreview, error)
+	Push(ctx context.Context, projectID, environment string, variables map[string]string, revision string) (Environment, error)
 	EnvironmentExists(ctx context.Context, projectID, environment string) (bool, error)
 	Get(ctx context.Context, projectID, environment string) (map[string]string, error)
 	Inspect(ctx context.Context, projectID, environment string) (map[string]string, error)
